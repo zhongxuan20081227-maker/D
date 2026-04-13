@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>AI 英文學習系統 - 智慧批改版</title>
+    <style>
+        :root { --sidebar-width: 250px; --primary: #3498db; --success: #2ecc71; --danger: #e74c3c; }
+        body { margin: 0; font-family: 'Segoe UI', sans-serif; display: flex; height: 100vh; background: #f0f2f5; }
+        
+        /* 側邊欄與布局保持不變 */
+        .sidebar { width: var(--sidebar-width); background: #2c3e50; color: white; display: flex; flex-direction: column; }
+        .sidebar-header { padding: 20px; font-size: 1.2rem; font-weight: bold; background: #1a252f; text-align: center; }
+        .lesson-list { flex-grow: 1; overflow-y: auto; padding: 10px; }
+        .lesson-item { padding: 12px; margin-bottom: 5px; border-radius: 5px; cursor: pointer; transition: 0.2s; display: flex; justify-content: space-between; }
+        .lesson-item:hover { background: #34495e; }
+        .lesson-item.active { background: var(--primary); }
+
+        .main-content { flex-grow: 1; padding: 30px; display: flex; flex-direction: column; align-items: center; }
+        .container { width: 100%; max-width: 600px; background: white; padding: 25px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); text-align: center; position: relative; }
+        
+        /* 成績單彈窗 */
+        #resultModal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100; justify-content: center; align-items: center; }
+        .result-content { background: white; padding: 40px; border-radius: 20px; text-align: center; max-width: 400px; width: 90%; }
+        
+        /* 批改顯示 */
+        .correction { font-family: monospace; font-size: 1.2rem; letter-spacing: 2px; }
+        .wrong-char { color: var(--danger); text-decoration: underline; font-weight: bold; }
+        .right-char { color: var(--success); }
+
+        /* 進度與分數 */
+        .score-box { font-weight: bold; color: var(--primary); font-size: 1.2rem; margin-bottom: 10px; }
+        .progress-bar { width: 100%; height: 8px; background: #eee; border-radius: 4px; margin-bottom: 20px; overflow: hidden; }
+        .progress-fill { height: 100%; background: var(--primary); width: 0%; transition: 0.3s; }
+
+        input[type="text"] { width: 100%; padding: 15px; font-size: 1.4rem; border: 2px solid #ddd; border-radius: 10px; text-align: center; margin: 15px 0; }
+        .btn-group { display: flex; gap: 10px; }
+        .btn-group button { flex: 1; padding: 12px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; color: white; }
+    </style>
+</head>
+<body>
+
+    <div class="sidebar">
+        <div class="sidebar-header">學習進度</div>
+        <div class="lesson-list" id="lessonList"></div>
+        <div style="padding:15px"><button onclick="location.reload()" style="width:100%">重整課程</button></div>
+    </div>
+
+    <div class="main-content">
+        <div class="container" id="quizContainer">
+            <div class="score-box">得分: <span id="currentScore">0</span></div>
+            <div class="progress-bar"><div class="progress-fill" id="progBar"></div></div>
+            
+            <div id="chineseHint" style="font-size: 1.5rem; font-weight: bold;">請選擇課程</div>
+            <div id="sentenceDisplay" style="margin: 15px 0; color: #666; font-style: italic;"></div>
+            
+            <input type="text" id="userInput" placeholder="輸入單字..." autocomplete="off">
+            
+            <div id="feedback" style="min-height: 50px; margin-bottom: 10px;"></div>
+
+            <div class="btn-group">
+                <button style="background: #9b59b6" onclick="playAudio()">🔈 聽力</button>
+                <button style="background: #e67e22" onclick="startMic()">🎤 口說</button>
+                <button style="background: #34495e" onclick="checkAnswer()">提交批改</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="resultModal">
+        <div class="result-content">
+            <h2 id="resultTitle">測驗結束！</h2>
+            <div style="font-size: 3rem; margin: 20px 0;" id="finalScore">85</div>
+            <p id="resultDetail">答對 8 題 / 總計 10 題</p>
+            <div id="wrongList" style="text-align: left; margin: 15px 0; max-height: 150px; overflow-y: auto; font-size: 0.9rem; color: #e74c3c;"></div>
+            <button onclick="location.reload()" style="background:var(--primary); color:white; width:100%; padding:10px; border:none; border-radius:10px;">重新練習</button>
+        </div>
+    </div>
+
+<script>
+    // 延續 PDF 內容
+    let vocabData = {
+        "第一課": [
+            { en: "unite", zh: "使聯合；團結", sentence: "We should ______ to win." },
+            { en: "remain", zh: "繼續存在；仍是", sentence: "The problem ______ unsolved." },
+            { en: "property", zh: "財產；特性", sentence: "One ______ of diamonds is hardness." },
+            { en: "opportunity", zh: "機會", sentence: "A golden ______." },
+            { en: "actually", zh: "事實上", sentence: "But ______ he is 30 years old." },
+            { en: "recognize", zh: "認出；承認", sentence: "Jack cannot ______ his daughter." }
+        ]
+    };
+
+    let currentLesson = "第一課";
+    let testQueue = [];
+    let score = 0;
+    let totalQuestions = 0;
+    let wrongWords = [];
+
+    function init() {
+        renderSidebar();
+        startTest("第一課");
+        document.getElementById('userInput').addEventListener('keypress', e => e.key === 'Enter' && checkAnswer());
+    }
+
+    function renderSidebar() {
+        const list = document.getElementById('lessonList');
+        list.innerHTML = "";
+        Object.keys(vocabData).forEach(name => {
+            const div = document.createElement('div');
+            div.className = `lesson-item ${name === currentLesson ? 'active' : ''}`;
+            div.innerHTML = `<span>${name}</span>`;
+            div.onclick = () => startTest(name);
+            list.appendChild(div);
+        });
+    }
+
+    function startTest(name) {
+        currentLesson = name;
+        testQueue = [...vocabData[name]];
+        totalQuestions = testQueue.length;
+        score = 0;
+        wrongWords = [];
+        updateUI();
+        nextQuestion();
+    }
+
+    function nextQuestion() {
+        if (testQueue.length === 0) return showResults();
+        
+        currentQuestion = testQueue.shift();
+        document.getElementById('chineseHint').innerText = currentQuestion.zh;
+        document.getElementById('sentenceDisplay').innerText = currentQuestion.sentence || "";
+        document.getElementById('userInput').value = "";
+        document.getElementById('feedback').innerHTML = "";
+        updateUI();
+    }
+
+    function updateUI() {
+        const done = totalQuestions - testQueue.length - 1;
+        const percent = (done / totalQuestions) * 100;
+        document.getElementById('progBar').style.width = percent + "%";
+        document.getElementById('currentScore').innerText = score;
+    }
+
+    function checkAnswer() {
+        const user = document.getElementById
